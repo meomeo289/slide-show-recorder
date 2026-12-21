@@ -6,6 +6,12 @@
 <meta name="color-scheme" content="light" />
 <meta name="description" content="Record your slide show with your camera beside the slides. The video shows only the slide and your camera, with your voice." />
 <link rel="icon" href="data:," />
+<!-- Metric-identical matches for PowerPoint fonts (Carlito = Calibri,
+     Caladea = Cambria, Arimo = Arial, Tinos = Times New Roman) so slide
+     text wraps and aligns exactly as it does in PowerPoint. -->
+<link rel="preconnect" href="https://fonts.googleapis.com" />
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+<link href="https://fonts.googleapis.com/css2?family=Arimo:ital,wght@0,400;0,700;1,400;1,700&family=Caladea:ital,wght@0,400;0,700;1,400;1,700&family=Carlito:ital,wght@0,400;0,700;1,400;1,700&family=Tinos:ital,wght@0,400;0,700;1,400;1,700&display=swap" rel="stylesheet" />
 <title>Slide Show</title>
 <!-- pdf.js is loaded lazily only when a PDF is uploaded, so nothing blocks
      the camera button from working the moment the page opens. -->
@@ -171,7 +177,7 @@
   .thumbWrap{position:relative;flex:none}
   .thumb{padding:0;border:2px solid var(--line);border-radius:8px;overflow:hidden;background:var(--panel2);
     width:118px;height:66px;min-height:66px;position:relative;display:block}
-  .thumb img,.thumb canvas{width:100%;height:100%;object-fit:cover;display:block}
+  .thumb img,.thumb canvas{width:100%;height:100%;object-fit:contain;display:block;background:#ffffff}
   .thumb.active{border-color:var(--accent)}
   .thumb span{position:absolute;left:4px;bottom:3px;background:rgba(44,38,32,.78);color:#fff;
     font-size:11px;padding:1px 6px;border-radius:999px}
@@ -281,7 +287,7 @@
     <button id="dlAppBtn">Download recorder file (camera fix)</button>
     <button id="uploadBtn">Upload your PPTX / PDF / Images</button>
     <input type="file" id="fileInput" hidden multiple
-      accept=".pptx,.pdf,image/png,image/jpeg,image/webp,image/gif" />
+      accept=".pptx,.pdf,image/png,image/jpeg,image/webp,image/gif,image/svg+xml" />
     <div class="spacer"></div>
     <label>Quality
       <select id="quality">
@@ -375,7 +381,7 @@
           <span class="zoomVal" id="camZoomVal">100%</span>
           <button id="camZoomIn" aria-label="Zoom camera in" data-tip="Zoom the camera in, closer to your face">+</button>
           <button id="zoomResetBtn" data-tip="Back to 100% zoom (key: 0)">Reset</button>
-          <button class="infoBtn" aria-label="About zoom" data-info-title="Zoom" data-info="<b>Slide zoom</b> makes the slide bigger in the video — handy for small table text. <b>Camera zoom</b> brings your face closer. Both work while recording, and <b>Reset</b> (key <b>0</b>) brings everything back to 100%.">i</button>
+          <button class="infoBtn" aria-label="About zoom" data-info-title="Zoom" data-info="<b>Slide zoom</b> makes the slide bigger or smaller in the video — handy for small table text. At 100% the whole slide fits exactly, with nothing stretched or cut off. <b>Camera zoom</b> brings your face closer. Both work while recording, and <b>Reset</b> (key <b>0</b>) brings everything back to 100%.">i</button>
         </div>
         <div class="group">
           <span class="glabel">Long video</span>
@@ -616,7 +622,7 @@ var THEMES = {
 var theme = THEMES.white;
 var laserOn = false, penOn = false, laserPos = null, penStroke = null;
 var marks = {};               /* slide index -> array of strokes (normalised points) */
-var lastSlideRect = null, lastCamRect = null;
+var lastSlideRect = null, lastSlideImageRect = null, lastCamRect = null;
 var camDeviceId = '', micDeviceId = '';
 
 function setStatus(html){ statusEl.innerHTML = html; }
@@ -666,11 +672,30 @@ function roundRectPath(c,x,y,w,h,r){
   c.moveTo(x+r,y); c.arcTo(x+w,y,x+w,y+h,r); c.arcTo(x+w,y+h,x,y+h,r);
   c.arcTo(x,y+h,x,y,r); c.arcTo(x,y,x+w,y,r); c.closePath();
 }
+/* The exact rectangle a slide occupies inside its card: fitted by
+   aspect ratio (never stretched), centred, scaled by slide zoom.
+   Pen, laser and spotlight all map through this same rectangle, so a
+   mark always lands on the word it was drawn on, in every layout. */
+function slideImageRect(img, x, y, w, h){
+  var iw = img ? (img.naturalWidth || img.width) : 0;
+  var ih = img ? (img.naturalHeight || img.height) : 0;
+  if (!iw || !ih) return { x:x, y:y, w:w, h:h };
+  var s = Math.min(w / iw, h / ih) * slideZoom;
+  var dw = iw * s, dh = ih * s;
+  return { x:x + (w - dw) / 2, y:y + (h - dh) / 2, w:dw, h:dh };
+}
 function drawContain(c, img, x, y, w, h){
-  var iw = img.naturalWidth || img.width, ih = img.naturalHeight || img.height;
-  if(!iw || !ih) return;
-  var s = Math.min(w/iw, h/ih) * slideZoom, dw = iw*s, dh = ih*s;
-  c.drawImage(img, x+(w-dw)/2, y+(h-dh)/2, dw, dh);
+  var r = slideImageRect(img, x, y, w, h);
+  c.imageSmoothingEnabled = true;
+  try{ c.imageSmoothingQuality = 'high'; }catch(e){}
+  c.drawImage(img, r.x, r.y, r.w, r.h);
+}
+function curSlideAspect(){
+  var img = slides[cur];
+  var iw = img ? (img.naturalWidth || img.width) : 0;
+  var ih = img ? (img.naturalHeight || img.height) : 0;
+  if (!iw || !ih) return 16 / 9;
+  return Math.max(0.3, Math.min(3, iw / ih));
 }
 function drawCover(c, vid, x, y, w, h){
   var iw = vid.videoWidth, ih = vid.videoHeight;
@@ -719,16 +744,21 @@ function drawFrame(now){
   var camW, slideW, slideH, slideX, slideY, camX, camY, camH, showCam = layoutMode !== 'slideOnly';
   var stripX = null, stripW = null, stripY = null;
   var isPip = layoutMode.indexOf('pip') === 0;
+  /* The slide card takes the slide's own aspect ratio (16:9, 4:3,
+     portrait PDF...), fitted into the space the layout gives it, so
+     the slide fills its card exactly — no stretching, no cropping,
+     no white bars eating into the text. */
+  var aspect = curSlideAspect();
+  var availH = H - pad*2 - stripGap - stripH;
   if (layoutMode === 'camFull'){
     camX = pad; camY = pad; camW = W - pad*2; camH = H - pad*2 - stripGap - stripH;
-    slideW = Math.round(W * 0.34); slideH = slideW * 9/16;
+    slideW = Math.min(Math.round(W * 0.34), camH * 0.58 * aspect);
+    slideH = slideW / aspect;
     slideX = camX + 18*s; slideY = camY + camH - slideH - 18*s;
     stripX = pad; stripW = W - pad*2; stripY = H - pad - stripH;
   } else if (isPip || layoutMode === 'slideOnly'){
-    slideW = W - pad*2; slideH = slideW * 9/16;
-    if (slideH + stripGap + stripH > H - pad*2){
-      slideH = H - pad*2 - stripGap - stripH; slideW = slideH * 16/9;
-    }
+    slideW = Math.min(W - pad*2, availH * aspect);
+    slideH = slideW / aspect;
     slideX = (W - slideW)/2; slideY = (H - (slideH + stripGap + stripH))/2;
     camW = Math.round(W * 0.21); camH = camW * 3/4;
     var camLeft = (layoutMode === 'pipLeft' || layoutMode === 'pipTopLeft');
@@ -739,10 +769,8 @@ function drawFrame(now){
     var big = (layoutMode === 'camBig' || layoutMode === 'camBigLeft');
     var camOnLeft = (layoutMode === 'classicLeft' || layoutMode === 'camBigLeft');
     camW = Math.round(W * (big ? 0.43 : 0.28));
-    slideW = W - pad*2 - gap - camW; slideH = slideW * 9/16;
-    if (slideH + stripGap + stripH > H - pad*2){
-      slideH = H - pad*2 - stripGap - stripH; slideW = slideH * 16/9;
-    }
+    slideW = Math.min(W - pad*2 - gap - camW, availH * aspect);
+    slideH = slideW / aspect;
     slideY = (H - (slideH + stripGap + stripH))/2;
     var groupX = (W - (camW + gap + slideW))/2;
     if (camOnLeft){ camX = groupX; slideX = groupX + camW + gap; }
@@ -752,6 +780,9 @@ function drawFrame(now){
   if (stripY === null) stripY = slideY + slideH + stripGap;
   if (stripX === null){ stripX = slideX; stripW = slideW; }
   lastSlideRect = { x:slideX, y:slideY, w:slideW, h:slideH };
+  lastSlideImageRect = slides[cur]
+    ? slideImageRect(slides[cur], slideX, slideY, slideW, slideH)
+    : lastSlideRect;
   lastCamRect = showCam ? { x:camX, y:camY, w:camW, h:camH } : null;
 
   /* slide card */
@@ -813,16 +844,18 @@ function drawFrame(now){
       ctx.strokeStyle = raw.c || '#e11d48';
       if (!st.length) return;
       ctx.beginPath();
-      ctx.moveTo(slideX + st[0][0]*slideW, slideY + st[0][1]*slideH);
+      var mr = lastSlideImageRect || lastSlideRect;
+      ctx.moveTo(mr.x + st[0][0]*mr.w, mr.y + st[0][1]*mr.h);
       for (var pi=1; pi<st.length; pi++)
-        ctx.lineTo(slideX + st[pi][0]*slideW, slideY + st[pi][1]*slideH);
-      if (st.length === 1) ctx.lineTo(slideX + st[0][0]*slideW + 0.1, slideY + st[0][1]*slideH);
+        ctx.lineTo(mr.x + st[pi][0]*mr.w, mr.y + st[pi][1]*mr.h);
+      if (st.length === 1) ctx.lineTo(mr.x + st[0][0]*mr.w + 0.1, mr.y + st[0][1]*mr.h);
       ctx.stroke();
     });
     ctx.restore();
   }
   if (laserOn && laserPos){
-    var lx = slideX + laserPos[0]*slideW, ly = slideY + laserPos[1]*slideH;
+    var lr = lastSlideImageRect || lastSlideRect;
+    var lx = lr.x + laserPos[0]*lr.w, ly = lr.y + laserPos[1]*lr.h;
     var lg = ctx.createRadialGradient(lx,ly,0,lx,ly,26*s);
     lg.addColorStop(0,'rgba(255,60,80,.85)'); lg.addColorStop(0.35,'rgba(225,29,72,.45)');
     lg.addColorStop(1,'rgba(225,29,72,0)');
@@ -837,7 +870,8 @@ function drawFrame(now){
   if (spotOn && spotPos){
     ctx.save();
     roundRectPath(ctx, slideX, slideY, slideW, slideH, 12*s); ctx.clip();
-    var sxp = slideX + spotPos[0]*slideW, syp = slideY + spotPos[1]*slideH;
+    var spr = lastSlideImageRect || lastSlideRect;
+    var sxp = spr.x + spotPos[0]*spr.w, syp = spr.y + spotPos[1]*spr.h;
     var sr = Math.min(slideW, slideH) * 0.30;
     var sg = ctx.createRadialGradient(sxp,syp,sr*0.55,sxp,syp,sr*1.55);
     sg.addColorStop(0,'rgba(26,18,10,0)');
@@ -1046,7 +1080,16 @@ function buildThumbs(){
       b.appendChild(im);
     } else {
       var c = document.createElement('canvas'); c.width = 236; c.height = 132;
-      c.getContext('2d').drawImage(sl, 0, 0, 236, 132);
+      var tcx = c.getContext('2d');
+      tcx.fillStyle = '#ffffff'; tcx.fillRect(0, 0, 236, 132);
+      var tiw = sl.naturalWidth || sl.width, tih = sl.naturalHeight || sl.height;
+      if (tiw && tih){
+        var ts = Math.min(236 / tiw, 132 / tih);
+        tcx.imageSmoothingEnabled = true;
+        try{ tcx.imageSmoothingQuality = 'high'; }catch(e){}
+        tcx.drawImage(sl, (236 - tiw * ts) / 2, (132 - tih * ts) / 2,
+                      tiw * ts, tih * ts);
+      }
       b.appendChild(c);
     }
     var sp = document.createElement('span'); sp.textContent = i+1; b.appendChild(sp);
@@ -1381,12 +1424,13 @@ document.getElementById('clearMarksBtn').addEventListener('click', function(){
        } }]);
 });
 function slidePoint(e){
-  if (!lastSlideRect) return null;
+  var rect = lastSlideImageRect || lastSlideRect;
+  if (!rect) return null;
   var r = canvas.getBoundingClientRect();
   var x = (e.clientX - r.left) / r.width * canvas.width;
   var y = (e.clientY - r.top) / r.height * canvas.height;
-  var nx = (x - lastSlideRect.x) / lastSlideRect.w;
-  var ny = (y - lastSlideRect.y) / lastSlideRect.h;
+  var nx = (x - rect.x) / rect.w;
+  var ny = (y - rect.y) / rect.h;
   if (nx < 0 || nx > 1 || ny < 0 || ny > 1) return null;
   return [nx, ny];
 }
@@ -1468,7 +1512,7 @@ function updateZoomLabels(){
   document.getElementById('camZoomVal').textContent = Math.round(camZoom*100) + '%';
 }
 function setSlideZoom(z){
-  slideZoom = Math.max(1, Math.min(2.5, Math.round(z*10)/10));
+  slideZoom = Math.max(0.5, Math.min(2.5, Math.round(z*10)/10));
   updateZoomLabels();
 }
 function setCamZoom(z){
@@ -2613,7 +2657,7 @@ async function loadFiles(files){
       loaded = []; urls = [];
       for (var i=0;i<files.length;i++){
         var u = URL.createObjectURL(files[i]); urls.push(u);
-        loaded.push(await loadImage(u));
+        loaded.push(await loadImageFile(files[i], u));
       }
       title = 'My Slides';
     } else {
@@ -2670,11 +2714,23 @@ document.addEventListener('paste', async function(e){
   }
   for (var i = 0; i < imgs.length; i++){
     var u = URL.createObjectURL(imgs[i]);
-    slides.push(await loadImage(u)); slideUrls.push(u);
+    slides.push(await loadImageFile(imgs[i], u)); slideUrls.push(u);
   }
   buildThumbs(); goTo(slides.length - 1);
   showToast('<b>Pasted picture added</b> as Slide ' + slides.length + '.', 'ok');
 });
+/* Uploaded pictures keep their exact size and aspect ratio; phone
+   photos also get their EXIF rotation applied so they are not
+   sideways or squashed. */
+async function loadImageFile(file, url){
+  if (file && file.type !== 'image/gif' && file.type !== 'image/svg+xml' &&
+      typeof createImageBitmap === 'function'){
+    try{
+      return await createImageBitmap(file, { imageOrientation:'from-image' });
+    }catch(e){ /* fall through to the plain image loader */ }
+  }
+  return loadImage(url);
+}
 function loadImage(src){
   return new Promise(function(res, rej){
     var img = new Image();
@@ -2703,11 +2759,16 @@ async function loadPdf(file){
   for (var p=1; p<=pdf.numPages; p++){
     var page = await pdf.getPage(p);
     var vp0 = page.getViewport({ scale:1 });
-    var scale = 1600 / vp0.width;
+    /* Fit inside 1920x1920 keeping the page's exact aspect ratio, so
+       text stays sharp and nothing is stretched, whatever the page
+       size or orientation. */
+    var scale = Math.min(1920 / vp0.width, 1920 / vp0.height);
     var vp = page.getViewport({ scale: scale });
     var c = document.createElement('canvas');
     c.width = Math.round(vp.width); c.height = Math.round(vp.height);
     var cx = c.getContext('2d');
+    cx.imageSmoothingEnabled = true;
+    try{ cx.imageSmoothingQuality = 'high'; }catch(e){}
     cx.fillStyle = '#fff'; cx.fillRect(0,0,c.width,c.height);
     await page.render({ canvasContext: cx, viewport: vp }).promise;
     out.push(c);
@@ -2734,18 +2795,25 @@ function xFind(el, name){
 }
 function parseXml(str){ return new DOMParser().parseFromString(str, 'application/xml'); }
 
+var currentScheme = null;
 var SCHEME = { dk1:'000000', tx1:'000000', lt1:'FFFFFF', bg1:'FFFFFF', dk2:'44546A', lt2:'E7E6E6',
   accent1:'4472C4', accent2:'ED7D31', accent3:'A5A5A5', accent4:'FFC000', accent5:'5B9BD5',
   accent6:'70AD47', hlink:'0563C1', folHlink:'954F72' };
 function hexToRgb(h){ return [parseInt(h.substr(0,2),16), parseInt(h.substr(2,2),16), parseInt(h.substr(4,2),16)]; }
-function colorFrom(el){
-  /* el = solidFill element */
+function colorFrom(el, phClrHex){
+  /* el = solidFill element (or any element holding a colour child) */
   if (!el) return null;
   var srgb = xKid(el,'srgbClr'), sys = xKid(el,'sysClr'), sch = xKid(el,'schemeClr');
   var hex = null, node = null;
   if (srgb){ hex = srgb.getAttribute('val'); node = srgb; }
   else if (sys){ hex = sys.getAttribute('lastClr') || '000000'; node = sys; }
-  else if (sch){ hex = SCHEME[sch.getAttribute('val')] || '333333'; node = sch; }
+  else if (sch){
+    var schemeName = sch.getAttribute('val');
+    hex = schemeName === 'phClr' ? (phClrHex || '4472C4')
+        : ((currentScheme && currentScheme[schemeName]) ||
+           SCHEME[schemeName] || '333333');
+    node = sch;
+  }
   if (!hex) return null;
   var rgb = hexToRgb(hex), alpha = 1;
   if (node){
@@ -2843,468 +2911,1169 @@ async function loadZip(file){
   };
 }
 
+/* Fonts that match PowerPoint's own fonts measure-for-measure. Calibri is
+   missing on many computers (especially Macs without Office); when it is
+   missing the browser substitutes a wider font and every line wraps in a
+   different place, so text no longer matches the slide. Carlito is
+   metric-identical to Calibri, Caladea to Cambria, Arimo to Arial and
+   Tinos to Times New Roman, so lines break exactly where PowerPoint
+   breaks them. They are loaded from Google Fonts in the page head and
+   waited for before a PPTX is rendered. */
+function ensureSlideFonts(){
+  if (!document.fonts || !document.fonts.load) return Promise.resolve();
+  var want = ['400 20px Carlito','700 20px Carlito','italic 400 20px Carlito',
+              'italic 700 20px Carlito','400 20px Caladea','700 20px Caladea',
+              '400 20px Arimo','700 20px Arimo','400 20px Tinos','700 20px Tinos'];
+  var loads = want.map(function(f){
+    try{ return document.fonts.load(f).catch(function(){}); }
+    catch(e){ return Promise.resolve(); }
+  });
+  return Promise.race([
+    Promise.all(loads),
+    new Promise(function(res){ setTimeout(res, 1500); })
+  ]);
+}
+function resolveRelPath(baseDir, target){
+  if (!target) return null;
+  if (/^[a-z]+:/i.test(target)) return null;           /* external link */
+  var parts = target.charAt(0) === '/' ? [] : (baseDir ? baseDir.split('/') : []);
+  target.split('/').forEach(function(p){
+    if (!p || p === '.') return;
+    if (p === '..') parts.pop(); else parts.push(p);
+  });
+  return parts.join('/');
+}
+async function parseRels(zip, docPath){
+  var slash = docPath.lastIndexOf('/');
+  var dir = slash >= 0 ? docPath.substr(0, slash) : '';
+  var base = slash >= 0 ? docPath.substr(slash + 1) : docPath;
+  var relPath = (dir ? dir + '/' : '') + '_rels/' + base + '.rels';
+  var out = {}, f = zip.file(relPath);
+  if (!f) return out;
+  var doc = parseXml(await f.async('string'));
+  var els = doc.getElementsByTagNameNS('*', 'Relationship');
+  for (var i = 0; i < els.length; i++){
+    if (els[i].getAttribute('TargetMode') === 'External') continue;
+    var resolved = resolveRelPath(dir, els[i].getAttribute('Target') || '');
+    if (resolved) out[els[i].getAttribute('Id')] = resolved;
+  }
+  return out;
+}
+function relIdOf(el, attr){
+  return el.getAttributeNS(
+    'http://schemas.openxmlformats.org/officeDocument/2006/relationships', attr)
+    || el.getAttribute('r:' + attr);
+}
 async function loadPptx(file){
+  await ensureSlideFonts();
   var zip = await loadZip(file);
   var presFile = zip.file('ppt/presentation.xml');
   if (!presFile) throw new Error('This is not a valid PPTX file.');
   var pres = parseXml(await presFile.async('string'));
-  var sldSz = xFind(pres,'sldSz');
+  var sldSz = xFind(pres, 'sldSz');
   var slideCx = sldSz ? +sldSz.getAttribute('cx') : 12192000;
   var slideCy = sldSz ? +sldSz.getAttribute('cy') : 6858000;
 
-  var rels = {};
-  var relFile = zip.file('ppt/_rels/presentation.xml.rels');
-  if (relFile){
-    var relDoc = parseXml(await relFile.async('string'));
-    var relEls = relDoc.getElementsByTagNameNS('*','Relationship');
-    for (var i=0;i<relEls.length;i++)
-      rels[relEls[i].getAttribute('Id')] = relEls[i].getAttribute('Target');
-  }
+  var presRels = await parseRels(zip, 'ppt/presentation.xml');
   var order = [];
-  var sldIdLst = xFind(pres,'sldIdLst');
+  var sldIdLst = xFind(pres, 'sldIdLst');
   if (sldIdLst){
-    xKids(sldIdLst,'sldId').forEach(function(el){
-      var rid = el.getAttributeNS('http://schemas.openxmlformats.org/officeDocument/2006/relationships','id')
-             || el.getAttribute('r:id');
-      var target = rels[rid];
-      if (target) order.push('ppt/' + target.replace(/^\/?ppt\//,'').replace(/^\//,''));
+    xKids(sldIdLst, 'sldId').forEach(function(el){
+      var target = presRels[relIdOf(el, 'id')];
+      if (target) order.push(target);
     });
   }
   if (!order.length){
     order = zip.names.filter(function(p){ return /^ppt\/slides\/slide\d+\.xml$/.test(p); })
-      .sort(function(a,b){ return a.localeCompare(b, undefined, {numeric:true}); });
+      .sort(function(a, b){ return a.localeCompare(b, undefined, { numeric:true }); });
   }
   if (!order.length) throw new Error('There are no slides in this PPTX.');
 
-  var outW = 1600, outH = Math.round(1600 * slideCy / slideCx);
-  var results = [];
-  for (var s=0;s<order.length;s++){
-    var path = order[s];
-    var f = zip.file(path);
-    if (!f) continue;
-    var doc = parseXml(await f.async('string'));
-    /* slide rels (images) */
-    var base = path.split('/').pop();
-    var sRels = {};
-    var srFile = zip.file('ppt/slides/_rels/'+base+'.rels');
-    if (srFile){
-      var srDoc = parseXml(await srFile.async('string'));
-      var srEls = srDoc.getElementsByTagNameNS('*','Relationship');
-      for (var j=0;j<srEls.length;j++){
-        var tg = srEls[j].getAttribute('Target') || '';
-        tg = tg.replace(/^\.\.\//,'ppt/').replace(/^\//,'');
-        if (tg.indexOf('ppt/')!==0) tg = 'ppt/slides/'+tg;
-        sRels[srEls[j].getAttribute('Id')] = tg;
-      }
+  /* Rendered slide size: fit inside 1600x1600 keeping the slide's exact
+     aspect ratio, so nothing is ever stretched. A 16:9 deck renders at
+     1600x900, a 4:3 deck at 1600x1200, a portrait deck at 900x1600. */
+  var fitScale = 1600 / Math.max(slideCx, slideCy);
+  var outW = Math.max(2, Math.round(slideCx * fitScale));
+  var outH = Math.max(2, Math.round(slideCy * fitScale));
+
+  var xmlCache = {};
+  async function getXml(path){
+    if (!path) return null;
+    if (!(path in xmlCache)){
+      var f = zip.file(path);
+      xmlCache[path] = f ? parseXml(await f.async('string')) : null;
     }
+    return xmlCache[path];
+  }
+  var relsCache = {};
+  async function getRels(path){
+    if (!(path in relsCache)) relsCache[path] = await parseRels(zip, path);
+    return relsCache[path];
+  }
+
+  var results = [];
+  for (var s = 0; s < order.length; s++){
+    var path = order[s];
+    var doc = await getXml(path);
+    if (!doc) continue;
+    var sRels = await getRels(path);
+
+    /* slide -> layout -> master -> theme, for inherited text styles,
+       background and master/layout shapes */
+    var layoutPath = null, masterPath = null, themePath = null;
+    Object.keys(sRels).forEach(function(id){
+      if (/slideLayouts\//.test(sRels[id])) layoutPath = sRels[id];
+    });
+    var layoutDoc = await getXml(layoutPath);
+    var layoutRels = layoutPath ? await getRels(layoutPath) : {};
+    Object.keys(layoutRels).forEach(function(id){
+      if (/slideMasters\//.test(layoutRels[id])) masterPath = layoutRels[id];
+    });
+    var masterDoc = await getXml(masterPath);
+    var masterRels = masterPath ? await getRels(masterPath) : {};
+    Object.keys(masterRels).forEach(function(id){
+      if (/theme\//.test(masterRels[id])) themePath = masterRels[id];
+    });
+    if (!themePath){
+      var themeName = zip.names.filter(function(p){
+        return /^ppt\/theme\/theme\d+\.xml$/.test(p); })[0];
+      themePath = themeName || null;
+    }
+    var themeDoc = await getXml(themePath);
+    applyTheme(themeDoc);
+
     var c = document.createElement('canvas'); c.width = outW; c.height = outH;
     var cx = c.getContext('2d');
-    /* background */
-    var bg = '#ffffff';
-    var bgEl = xFind(doc,'bg');
-    if (bgEl){ var bgFill = xFind(bgEl,'solidFill'); var bc = bgFill ? colorFrom(bgFill) : null; if (bc) bg = bc; }
-    cx.fillStyle = bg; cx.fillRect(0,0,outW,outH);
+    cx.imageSmoothingEnabled = true;
+    try{ cx.imageSmoothingQuality = 'high'; }catch(e){}
+
     var view = { cx:cx, zip:zip, rels:sRels, slideCx:slideCx, slideCy:slideCy,
-                 outW:outW, outH:outH, ptPx: outH / (slideCy/EMU) / 72 };
-    var tree = xFind(doc,'spTree');
-    if (tree) await drawShapeTree(view, tree, { ox:0, oy:0, sx:outW/slideCx, sy:outH/slideCy });
+                 outW:outW, outH:outH, ptPx: outH / (slideCy / EMU) / 72,
+                 layoutDoc:layoutDoc, masterDoc:masterDoc, themeDoc:themeDoc };
+    view.phStyleFor = function(el){ return placeholderStyle(view, el); };
+
+    await drawSlideBackground(view, doc, sRels);
+    if (!view._bgDrawn && layoutDoc) await drawSlideBackground(view, layoutDoc, layoutRels);
+    if (!view._bgDrawn && masterDoc) await drawSlideBackground(view, masterDoc, masterRels);
+    if (!view._bgDrawn){ cx.fillStyle = '#ffffff'; cx.fillRect(0, 0, outW, outH); }
+
+    var identity = { ox:0, oy:0, sx:outW / slideCx, sy:outH / slideCy };
+    var slideCSld = xFind(doc, 'cSld');
+    var layoutCSld = layoutDoc ? xFind(layoutDoc, 'cSld') : null;
+    var showMaster = !(slideCSld && slideCSld.getAttribute('showMasterSp') === '0')
+                  && !(layoutCSld && layoutCSld.getAttribute('showMasterSp') === '0');
+    if (showMaster && masterDoc){
+      var mTree = xFind(masterDoc, 'spTree');
+      if (mTree) await drawShapeTree(viewWithRels(view, masterRels), mTree, identity, true);
+    }
+    if (showMaster && layoutDoc){
+      var lTree = xFind(layoutDoc, 'spTree');
+      if (lTree) await drawShapeTree(viewWithRels(view, layoutRels), lTree, identity, true);
+    }
+    var tree = xFind(doc, 'spTree');
+    if (tree) await drawShapeTree(view, tree, identity, false);
     results.push(c);
   }
   return results;
 }
+function viewWithRels(view, rels){
+  var v = {};
+  Object.keys(view).forEach(function(k){ v[k] = view[k]; });
+  v.rels = rels;
+  return v;
+}
+/* Theme colours and fonts, so scheme colours and +mn-lt / +mj-lt theme
+   fonts resolve to what the deck actually uses. */
+var themeFonts = { major:'Calibri Light', minor:'Calibri' };
+function applyTheme(themeDoc){
+  currentScheme = {};
+  Object.keys(SCHEME).forEach(function(k){ currentScheme[k] = SCHEME[k]; });
+  themeFonts = { major:'Calibri Light', minor:'Calibri' };
+  if (!themeDoc) return;
+  var clr = xFind(themeDoc, 'clrScheme');
+  if (clr){
+    for (var i = 0; i < clr.childNodes.length; i++){
+      var n = clr.childNodes[i];
+      if (n.nodeType !== 1) continue;
+      var srgb = xKid(n, 'srgbClr'), sys = xKid(n, 'sysClr');
+      var hex = srgb ? srgb.getAttribute('val')
+                     : (sys ? sys.getAttribute('lastClr') : null);
+      if (hex) currentScheme[n.localName] = hex;
+    }
+    currentScheme.tx1 = currentScheme.dk1;
+    currentScheme.bg1 = currentScheme.lt1;
+    currentScheme.tx2 = currentScheme.dk2;
+    currentScheme.bg2 = currentScheme.lt2;
+  }
+  var major = xFind(themeDoc, 'majorFont'), minor = xFind(themeDoc, 'minorFont');
+  var mjLatin = major ? xKid(major, 'latin') : null;
+  var mnLatin = minor ? xKid(minor, 'latin') : null;
+  if (mjLatin && mjLatin.getAttribute('typeface'))
+    themeFonts.major = mjLatin.getAttribute('typeface');
+  if (mnLatin && mnLatin.getAttribute('typeface'))
+    themeFonts.minor = mnLatin.getAttribute('typeface');
+}
+async function drawSlideBackground(view, doc, rels){
+  var bgEl = xFind(doc, 'bg');
+  if (!bgEl) return;
+  var cx = view.cx;
+  var bgPr = xKid(bgEl, 'bgPr');
+  var holder = bgPr || bgEl;
+  var blipFill = xKid(holder, 'blipFill');
+  if (blipFill){
+    var img = await blipImage(viewWithRels(view, rels), blipFill);
+    if (img){
+      drawImageCropped(cx, img, blipFill, 0, 0, view.outW, view.outH);
+      view._bgDrawn = true;
+      return;
+    }
+  }
+  var style = fillStyleFor(view, holder, { x:0, y:0, w:view.outW, h:view.outH });
+  if (style && style !== 'none'){
+    cx.fillStyle = style; cx.fillRect(0, 0, view.outW, view.outH);
+    view._bgDrawn = true;
+  }
+}
+async function blipImage(view, blipFill){
+  var blip = xKid(blipFill, 'blip');
+  if (!blip) return null;
+  var target = view.rels[relIdOf(blip, 'embed')];
+  if (!target) return null;
+  var f = view.zip.file(target);
+  if (!f) return null;
+  var blob = await f.async('blob');
+  var url = URL.createObjectURL(blob);
+  try{ return await loadImage(url); }
+  catch(e){ return null; }
+  finally{ URL.revokeObjectURL(url); }
+}
+/* Draw a picture honouring its crop (srcRect), so a cropped picture is
+   not stretched back to the full image. */
+function drawImageCropped(cx, img, blipFill, x, y, w, h){
+  var iw = img.naturalWidth || img.width, ih = img.naturalHeight || img.height;
+  if (!iw || !ih) return;
+  var sx = 0, sy = 0, sw = iw, sh = ih;
+  var srcRect = blipFill ? xKid(blipFill, 'srcRect') : null;
+  if (srcRect){
+    var l = (+(srcRect.getAttribute('l') || 0)) / 100000;
+    var t = (+(srcRect.getAttribute('t') || 0)) / 100000;
+    var r = (+(srcRect.getAttribute('r') || 0)) / 100000;
+    var b = (+(srcRect.getAttribute('b') || 0)) / 100000;
+    sx = iw * l; sy = ih * t;
+    sw = Math.max(1, iw * (1 - l - r)); sh = Math.max(1, ih * (1 - t - b));
+  }
+  cx.drawImage(img, sx, sy, sw, sh, x, y, w, h);
+}
+/* Solid or gradient fill as a canvas style. phClrHex resolves the
+   theme's placeholder colour used by style references. */
+function fillStyleFor(view, holder, box, phClrHex){
+  if (!holder) return null;
+  if (xKid(holder, 'noFill')) return 'none';
+  var sf = xKid(holder, 'solidFill');
+  if (sf) return colorFrom(sf, phClrHex);
+  var gf = xKid(holder, 'gradFill');
+  if (gf){
+    var gsLst = xKid(gf, 'gsLst');
+    var stops = gsLst ? xKids(gsLst, 'gs') : [];
+    if (!stops.length) return null;
+    var lin = xKid(gf, 'lin');
+    var ang = lin ? (+(lin.getAttribute('ang') || 0)) / 60000 : 0;
+    var rad = ang * Math.PI / 180;
+    var cxp = box.x + box.w / 2, cyp = box.y + box.h / 2;
+    var len = (Math.abs(box.w * Math.cos(rad)) + Math.abs(box.h * Math.sin(rad))) / 2 || 1;
+    var g = view.cx.createLinearGradient(
+      cxp - Math.cos(rad) * len, cyp - Math.sin(rad) * len,
+      cxp + Math.cos(rad) * len, cyp + Math.sin(rad) * len);
+    stops.forEach(function(gs){
+      var pos = Math.max(0, Math.min(1, (+(gs.getAttribute('pos') || 0)) / 100000));
+      var col = colorFrom(gs, phClrHex);
+      if (col) g.addColorStop(pos, col);
+    });
+    return g;
+  }
+  return null;
+}
+function phInfo(el){
+  var nv = xKid(el, 'nvSpPr') || xKid(el, 'nvPicPr') ||
+           xKid(el, 'nvGraphicFramePr') || xKid(el, 'nvCxnSpPr');
+  var nvPr = nv ? xKid(nv, 'nvPr') : null;
+  var ph = nvPr ? xKid(nvPr, 'ph') : null;
+  if (!ph) return null;
+  return { type: ph.getAttribute('type') || 'body',
+           idx: ph.getAttribute('idx') };
+}
+function phTypesMatch(a, b){
+  if (a === b) return true;
+  var titles = { title:1, ctrTitle:1 };
+  return !!(titles[a] && titles[b]);
+}
+function findPlaceholderShape(doc, info){
+  if (!doc || !info) return null;
+  var tree = xFind(doc, 'spTree');
+  if (!tree) return null;
+  var byType = null;
+  for (var i = 0; i < tree.childNodes.length; i++){
+    var el = tree.childNodes[i];
+    if (el.nodeType !== 1 || el.localName !== 'sp') continue;
+    var p = phInfo(el);
+    if (!p) continue;
+    if (info.idx !== null && p.idx !== null && String(p.idx) === String(info.idx))
+      return el;
+    if (!byType && phTypesMatch(p.type, info.type)) byType = el;
+  }
+  return byType;
+}
+/* Everything a placeholder inherits: position, fill, text insets and
+   the list styles from the layout, then the master, then the master's
+   title/body/other text styles. Without this, text that relies on the
+   template gets the wrong size and lands in the wrong place. */
+function placeholderStyle(view, el){
+  var info = phInfo(el);
+  if (!info) return null;
+  var layoutShape = findPlaceholderShape(view.layoutDoc, info);
+  var masterShape = findPlaceholderShape(view.masterDoc, info);
+  var txStyle = null;
+  if (view.masterDoc){
+    var txStyles = xFind(view.masterDoc, 'txStyles');
+    if (txStyles){
+      var key = (info.type === 'title' || info.type === 'ctrTitle') ? 'titleStyle'
+              : (info.type === 'body' || info.type === 'subTitle') ? 'bodyStyle'
+              : 'otherStyle';
+      txStyle = xKid(txStyles, key);
+    }
+  }
+  function lstOf(shape){
+    var tx = shape ? xKid(shape, 'txBody') : null;
+    return tx ? xKid(tx, 'lstStyle') : null;
+  }
+  function bodyPrOf(shape){
+    var tx = shape ? xKid(shape, 'txBody') : null;
+    return tx ? xKid(tx, 'bodyPr') : null;
+  }
+  return { info:info, layoutShape:layoutShape, masterShape:masterShape,
+           lstStyles:[lstOf(layoutShape), lstOf(masterShape), txStyle],
+           bodyPrs:[bodyPrOf(layoutShape), bodyPrOf(masterShape)] };
+}
 
 function shapeBox(el, tf){
-  var spPr = xKid(el,'spPr') || xKid(el,'grpSpPr');
-  var xfrm = spPr ? xKid(spPr,'xfrm') : null;
-  if (!xfrm){
-    var gfPr = xKid(el,'xfrm'); xfrm = gfPr;
-  }
+  var spPr = xKid(el, 'spPr') || xKid(el, 'grpSpPr');
+  var xfrm = spPr ? xKid(spPr, 'xfrm') : xKid(el, 'xfrm');
   if (!xfrm) return null;
-  var off = xKid(xfrm,'off'), ext = xKid(xfrm,'ext');
+  var off = xKid(xfrm, 'off'), ext = xKid(xfrm, 'ext');
   if (!off || !ext) return null;
   return {
-    x: tf.ox + (+off.getAttribute('x'))*tf.sx,
-    y: tf.oy + (+off.getAttribute('y'))*tf.sy,
-    w: (+ext.getAttribute('cx'))*tf.sx,
-    h: (+ext.getAttribute('cy'))*tf.sy,
-    rot: (+(xfrm.getAttribute('rot')||0))/60000,
-    flipH: xfrm.getAttribute('flipH')==='1',
-    flipV: xfrm.getAttribute('flipV')==='1',
+    x: tf.ox + (+off.getAttribute('x')) * tf.sx,
+    y: tf.oy + (+off.getAttribute('y')) * tf.sy,
+    w: (+ext.getAttribute('cx')) * tf.sx,
+    h: (+ext.getAttribute('cy')) * tf.sy,
+    rot: (+(xfrm.getAttribute('rot') || 0)) / 60000,
+    flipH: xfrm.getAttribute('flipH') === '1',
+    flipV: xfrm.getAttribute('flipV') === '1',
     xfrm: xfrm
   };
 }
-
-async function drawShapeTree(view, tree, tf){
-  for (var i=0;i<tree.childNodes.length;i++){
+function applyBoxTransform(cx, box){
+  if (!box.rot && !box.flipH && !box.flipV) return;
+  cx.translate(box.x + box.w / 2, box.y + box.h / 2);
+  if (box.rot) cx.rotate(box.rot * Math.PI / 180);
+  if (box.flipH || box.flipV) cx.scale(box.flipH ? -1 : 1, box.flipV ? -1 : 1);
+  cx.translate(-(box.x + box.w / 2), -(box.y + box.h / 2));
+}
+async function drawShapeTree(view, tree, tf, skipPlaceholders){
+  for (var i = 0; i < tree.childNodes.length; i++){
     var el = tree.childNodes[i];
-    if (el.nodeType!==1) continue;
+    if (el.nodeType !== 1) continue;
     try{
-      if (el.localName==='sp' || el.localName==='cxnSp') drawShape(view, el, tf);
-      else if (el.localName==='pic') await drawPic(view, el, tf);
-      else if (el.localName==='graphicFrame') drawGraphicFrame(view, el, tf);
-      else if (el.localName==='grpSp'){
+      if (skipPlaceholders && phInfo(el)) continue;
+      if (el.localName === 'sp' || el.localName === 'cxnSp')
+        await drawShape(view, el, tf);
+      else if (el.localName === 'pic') await drawPic(view, el, tf);
+      else if (el.localName === 'graphicFrame') drawGraphicFrame(view, el, tf);
+      else if (el.localName === 'grpSp'){
         var box = shapeBox(el, tf);
-        var grpPr = xKid(el,'grpSpPr'), xfrm = grpPr ? xKid(grpPr,'xfrm') : null;
+        var grpPr = xKid(el, 'grpSpPr');
+        var xfrm = grpPr ? xKid(grpPr, 'xfrm') : null;
         if (box && xfrm){
-          var chOff = xKid(xfrm,'chOff'), chExt = xKid(xfrm,'chExt');
-          if (chOff && chExt){
+          var chOff = xKid(xfrm, 'chOff'), chExt = xKid(xfrm, 'chExt');
+          if (chOff && chExt && +chExt.getAttribute('cx') && +chExt.getAttribute('cy')){
             var nsx = box.w / (+chExt.getAttribute('cx'));
             var nsy = box.h / (+chExt.getAttribute('cy'));
-            var ntf = { ox: box.x - (+chOff.getAttribute('x'))*nsx,
-                        oy: box.y - (+chOff.getAttribute('y'))*nsy, sx: nsx, sy: nsy };
-            await drawShapeTree(view, el, ntf);
+            var ntf = { ox: box.x - (+chOff.getAttribute('x')) * nsx,
+                        oy: box.y - (+chOff.getAttribute('y')) * nsy,
+                        sx: nsx, sy: nsy };
+            /* The group transform scales the child boxes AND their text:
+               drawTextBody receives this tf, so a group shrunk to half
+               size gets half-size text instead of full-size text
+               spilling out of half-size boxes. */
+            view.cx.save();
+            applyBoxTransform(view.cx, box);
+            await drawShapeTree(view, el, ntf, skipPlaceholders);
+            view.cx.restore();
             continue;
           }
         }
-        await drawShapeTree(view, el, tf);
+        await drawShapeTree(view, el, tf, skipPlaceholders);
       }
     }catch(e){ console.warn('shape skip', e); }
   }
 }
-
-function geomPath(cx, prst, x, y, w, h){
+function geomPath(cx, prst, x, y, w, h, geomEl){
   cx.beginPath();
-  if (prst==='ellipse' || prst==='circle'){ cx.ellipse(x+w/2,y+h/2,Math.abs(w/2),Math.abs(h/2),0,0,Math.PI*2); }
-  else if (prst==='roundRect' || prst==='roundSameRect' || prst==='round2SameRect'){
-    var r = Math.min(w,h)*0.09; roundRectPath(cx,x,y,w,h,r);
+  if (prst === 'ellipse' || prst === 'circle'){
+    cx.ellipse(x + w/2, y + h/2, Math.abs(w/2), Math.abs(h/2), 0, 0, Math.PI * 2);
   }
-  else if (prst==='triangle'){ cx.moveTo(x+w/2,y); cx.lineTo(x+w,y+h); cx.lineTo(x,y+h); cx.closePath(); }
-  else if (prst==='rtTriangle'){ cx.moveTo(x,y); cx.lineTo(x+w,y+h); cx.lineTo(x,y+h); cx.closePath(); }
-  else if (prst==='diamond'){ cx.moveTo(x+w/2,y); cx.lineTo(x+w,y+h/2); cx.lineTo(x+w/2,y+h); cx.lineTo(x,y+h/2); cx.closePath(); }
-  else if (prst==='parallelogram'){ var o=w*0.18; cx.moveTo(x+o,y); cx.lineTo(x+w,y); cx.lineTo(x+w-o,y+h); cx.lineTo(x,y+h); cx.closePath(); }
-  else if (prst==='trapezoid'){ var o2=w*0.16; cx.moveTo(x+o2,y); cx.lineTo(x+w-o2,y); cx.lineTo(x+w,y+h); cx.lineTo(x,y+h); cx.closePath(); }
-  else if (prst==='chevron' || prst==='pentagon' || prst==='homePlate'){
-    var o3=Math.min(w*0.22,h*0.5);
-    cx.moveTo(x,y); cx.lineTo(x+w-o3,y); cx.lineTo(x+w,y+h/2); cx.lineTo(x+w-o3,y+h); cx.lineTo(x,y+h);
-    if (prst==='chevron') cx.lineTo(x+o3,y+h/2);
+  else if (prst === 'roundRect' || prst === 'roundSameRect' || prst === 'round2SameRect'){
+    var adj = 0.16667;
+    var avLst = geomEl ? xKid(geomEl, 'avLst') : null;
+    if (avLst){
+      var gd = xKid(avLst, 'gd');
+      var fmla = gd ? (gd.getAttribute('fmla') || '') : '';
+      var m = /val\s+(\d+)/.exec(fmla);
+      if (m) adj = (+m[1]) / 100000;
+    }
+    roundRectPath(cx, x, y, w, h, Math.min(w, h) * Math.min(0.5, adj));
+  }
+  else if (prst === 'triangle'){
+    cx.moveTo(x + w/2, y); cx.lineTo(x + w, y + h); cx.lineTo(x, y + h); cx.closePath();
+  }
+  else if (prst === 'rtTriangle'){
+    cx.moveTo(x, y); cx.lineTo(x + w, y + h); cx.lineTo(x, y + h); cx.closePath();
+  }
+  else if (prst === 'diamond'){
+    cx.moveTo(x + w/2, y); cx.lineTo(x + w, y + h/2);
+    cx.lineTo(x + w/2, y + h); cx.lineTo(x, y + h/2); cx.closePath();
+  }
+  else if (prst === 'parallelogram'){
+    var o = w * 0.18;
+    cx.moveTo(x + o, y); cx.lineTo(x + w, y);
+    cx.lineTo(x + w - o, y + h); cx.lineTo(x, y + h); cx.closePath();
+  }
+  else if (prst === 'trapezoid'){
+    var o2 = w * 0.16;
+    cx.moveTo(x + o2, y); cx.lineTo(x + w - o2, y);
+    cx.lineTo(x + w, y + h); cx.lineTo(x, y + h); cx.closePath();
+  }
+  else if (prst === 'chevron' || prst === 'pentagon' || prst === 'homePlate'){
+    var o3 = Math.min(w * 0.22, h * 0.5);
+    cx.moveTo(x, y); cx.lineTo(x + w - o3, y); cx.lineTo(x + w, y + h/2);
+    cx.lineTo(x + w - o3, y + h); cx.lineTo(x, y + h);
+    if (prst === 'chevron') cx.lineTo(x + o3, y + h/2);
     cx.closePath();
   }
-  else if (prst==='rightArrow' || prst==='leftArrow' || prst==='upArrow' || prst==='downArrow'){
-    var sh=h*0.32, hd=w*0.3;
-    if (prst==='rightArrow'){ cx.moveTo(x,y+sh); cx.lineTo(x+w-hd,y+sh); cx.lineTo(x+w-hd,y); cx.lineTo(x+w,y+h/2);
-      cx.lineTo(x+w-hd,y+h); cx.lineTo(x+w-hd,y+h-sh); cx.lineTo(x,y+h-sh); }
-    else if (prst==='leftArrow'){ cx.moveTo(x+w,y+sh); cx.lineTo(x+hd,y+sh); cx.lineTo(x+hd,y); cx.lineTo(x,y+h/2);
-      cx.lineTo(x+hd,y+h); cx.lineTo(x+hd,y+h-sh); cx.lineTo(x+w,y+h-sh); }
-    else { cx.rect(x,y,w,h); }
+  else if (prst === 'rightArrow' || prst === 'leftArrow' ||
+           prst === 'upArrow' || prst === 'downArrow'){
+    var sh = h * 0.32, hd = w * 0.3;
+    if (prst === 'rightArrow'){
+      cx.moveTo(x, y + sh); cx.lineTo(x + w - hd, y + sh);
+      cx.lineTo(x + w - hd, y); cx.lineTo(x + w, y + h/2);
+      cx.lineTo(x + w - hd, y + h); cx.lineTo(x + w - hd, y + h - sh);
+      cx.lineTo(x, y + h - sh);
+    } else if (prst === 'leftArrow'){
+      cx.moveTo(x + w, y + sh); cx.lineTo(x + hd, y + sh);
+      cx.lineTo(x + hd, y); cx.lineTo(x, y + h/2);
+      cx.lineTo(x + hd, y + h); cx.lineTo(x + hd, y + h - sh);
+      cx.lineTo(x + w, y + h - sh);
+    } else if (prst === 'downArrow'){
+      var sw = w * 0.32, hh = h * 0.3;
+      cx.moveTo(x + sw, y); cx.lineTo(x + w - sw, y);
+      cx.lineTo(x + w - sw, y + h - hh); cx.lineTo(x + w, y + h - hh);
+      cx.lineTo(x + w/2, y + h); cx.lineTo(x, y + h - hh);
+      cx.lineTo(x + sw, y + h - hh);
+    } else {
+      var sw2 = w * 0.32, hh2 = h * 0.3;
+      cx.moveTo(x + sw2, y + h); cx.lineTo(x + w - sw2, y + h);
+      cx.lineTo(x + w - sw2, y + hh2); cx.lineTo(x + w, y + hh2);
+      cx.lineTo(x + w/2, y); cx.lineTo(x, y + hh2);
+      cx.lineTo(x + sw2, y + hh2);
+    }
     cx.closePath();
   }
-  else cx.rect(x,y,w,h);
+  else cx.rect(x, y, w, h);
 }
-
-function drawShape(view, el, tf){
+function custGeomPath(cx, custGeom, x, y, w, h){
+  var pathLst = xKid(custGeom, 'pathLst');
+  if (!pathLst) { cx.beginPath(); cx.rect(x, y, w, h); return; }
+  cx.beginPath();
+  xKids(pathLst, 'path').forEach(function(path){
+    var pw = +path.getAttribute('w') || 1, ph = +path.getAttribute('h') || 1;
+    function px(pt){ return x + (+pt.getAttribute('x')) / pw * w; }
+    function py(pt){ return y + (+pt.getAttribute('y')) / ph * h; }
+    for (var i = 0; i < path.childNodes.length; i++){
+      var n = path.childNodes[i];
+      if (n.nodeType !== 1) continue;
+      var pts = xKids(n, 'pt');
+      if (n.localName === 'moveTo' && pts[0]) cx.moveTo(px(pts[0]), py(pts[0]));
+      else if (n.localName === 'lnTo' && pts[0]) cx.lineTo(px(pts[0]), py(pts[0]));
+      else if (n.localName === 'cubicBezTo' && pts.length >= 3)
+        cx.bezierCurveTo(px(pts[0]), py(pts[0]), px(pts[1]), py(pts[1]),
+                         px(pts[2]), py(pts[2]));
+      else if (n.localName === 'quadBezTo' && pts.length >= 2)
+        cx.quadraticCurveTo(px(pts[0]), py(pts[0]), px(pts[1]), py(pts[1]));
+      else if (n.localName === 'close') cx.closePath();
+    }
+  });
+}
+/* Theme style reference (<p:style><a:fillRef idx="1">...) used by
+   template shapes that carry no fill of their own. */
+function styleRefFill(view, el, box){
+  var style = xKid(el, 'style');
+  if (!style || !view.themeDoc) return null;
+  var fillRef = xKid(style, 'fillRef');
+  if (!fillRef) return null;
+  var idx = +(fillRef.getAttribute('idx') || 0);
+  if (idx < 1) return 'none';
+  var fmt = xFind(view.themeDoc, 'fmtScheme');
+  var lst = fmt ? xKid(fmt, 'fillStyleLst') : null;
+  if (!lst) return null;
+  var entry = lst.childNodes;
+  var holders = [];
+  for (var i = 0; i < entry.length; i++)
+    if (entry[i].nodeType === 1) holders.push(entry[i]);
+  var holder = holders[idx - 1];
+  if (!holder) return null;
+  var phClr = colorFrom(fillRef);
+  var phHex = null;
+  var m = /rgba?\((\d+),(\d+),(\d+)/.exec(phClr || '');
+  if (m) phHex = [m[1], m[2], m[3]].map(function(v){
+    return ('0' + (+v).toString(16)).slice(-2); }).join('');
+  var wrap = { childNodes: holder.childNodes };
+  if (holder.localName === 'solidFill' || holder.localName === 'gradFill' ||
+      holder.localName === 'noFill'){
+    var fake = document.createElement('div');
+    fake.appendChild(holder.cloneNode(true));
+    return fillStyleFor(view, fake, box, phHex);
+  }
+  return null;
+}
+function styleRefFontColor(view, el){
+  var style = xKid(el, 'style');
+  var fontRef = style ? xKid(style, 'fontRef') : null;
+  return fontRef ? colorFrom(fontRef) : null;
+}
+async function drawShape(view, el, tf){
   var cx = view.cx;
+  var inherited = view.phStyleFor ? view.phStyleFor(el) : null;
   var box = shapeBox(el, tf);
+  if (!box && inherited){
+    var identity = { ox:0, oy:0, sx:view.outW / view.slideCx,
+                     sy:view.outH / view.slideCy };
+    var src = inherited.layoutShape || inherited.masterShape;
+    if (src) box = shapeBox(src, identity);
+  }
   if (!box) return;
-  var spPr = xKid(el,'spPr');
-  var geom = spPr ? xKid(spPr,'prstGeom') : null;
+  var spPr = xKid(el, 'spPr');
+  var geom = spPr ? xKid(spPr, 'prstGeom') : null;
+  var custGeom = spPr ? xKid(spPr, 'custGeom') : null;
+  if (!geom && !custGeom && inherited){
+    var srcShape = inherited.layoutShape || inherited.masterShape;
+    var srcPr = srcShape ? xKid(srcShape, 'spPr') : null;
+    geom = srcPr ? xKid(srcPr, 'prstGeom') : null;
+    custGeom = srcPr ? xKid(srcPr, 'custGeom') : null;
+    if (!spPr) spPr = srcPr;
+  }
   var prst = geom ? geom.getAttribute('prst') : 'rect';
-  var fill = fillOf(spPr);
+  var fill = fillStyleFor(view, spPr, box);
+  if (fill === null && inherited){
+    var iShape = inherited.layoutShape || inherited.masterShape;
+    var iPr = iShape ? xKid(iShape, 'spPr') : null;
+    if (iPr) fill = fillStyleFor(view, iPr, box);
+  }
+  if (fill === null) fill = styleRefFill(view, el, box);
   var line = lineOf(spPr);
+  var textScale = Math.sqrt(Math.abs(tf.sx * tf.sy)) / (view.outW / view.slideCx);
 
   cx.save();
-  if (box.rot){ cx.translate(box.x+box.w/2, box.y+box.h/2); cx.rotate(box.rot*Math.PI/180);
-    cx.translate(-(box.x+box.w/2), -(box.y+box.h/2)); }
+  applyBoxTransform(cx, box);
 
-  if (prst==='line' || el.localName==='cxnSp'){
+  function shapePath(){
+    if (custGeom) custGeomPath(cx, custGeom, box.x, box.y, box.w, box.h);
+    else geomPath(cx, prst, box.x, box.y, box.w, box.h, geom);
+  }
+
+  if (prst === 'line' || el.localName === 'cxnSp'){
     if (line){
       cx.strokeStyle = line.color;
-      cx.lineWidth = Math.max(1, line.widthEmu/12700 * view.ptPx);
+      cx.lineWidth = Math.max(1, line.widthEmu / 12700 * view.ptPx * textScale);
       cx.beginPath();
-      var x1 = box.flipH ? box.x+box.w : box.x, x2 = box.flipH ? box.x : box.x+box.w;
-      var y1 = box.flipV ? box.y+box.h : box.y, y2 = box.flipV ? box.y : box.y+box.h;
-      cx.moveTo(x1,y1); cx.lineTo(x2,y2); cx.stroke();
+      var x1 = box.flipH ? box.x + box.w : box.x;
+      var x2 = box.flipH ? box.x : box.x + box.w;
+      var y1 = box.flipV ? box.y + box.h : box.y;
+      var y2 = box.flipV ? box.y : box.y + box.h;
+      cx.moveTo(x1, y1); cx.lineTo(x2, y2); cx.stroke();
     }
     cx.restore(); return;
   }
 
-  if (fill && fill!=='none'){
-    geomPath(cx, prst, box.x, box.y, box.w, box.h);
-    cx.fillStyle = fill; cx.fill();
+  if (fill && fill !== 'none'){
+    shapePath(); cx.fillStyle = fill; cx.fill();
+  }
+  var blipFill = spPr ? xKid(spPr, 'blipFill') : null;
+  if (blipFill){
+    var img = await blipImage(view, blipFill);
+    if (img){
+      cx.save(); shapePath(); cx.clip();
+      drawImageCropped(cx, img, blipFill, box.x, box.y, box.w, box.h);
+      cx.restore();
+    }
   }
   if (line){
-    geomPath(cx, prst, box.x, box.y, box.w, box.h);
+    shapePath();
     cx.strokeStyle = line.color;
-    cx.lineWidth = Math.max(1, line.widthEmu/12700 * view.ptPx);
+    cx.lineWidth = Math.max(1, line.widthEmu / 12700 * view.ptPx * textScale);
     cx.stroke();
   }
-  var txBody = xKid(el,'txBody');
+  var txBody = xKid(el, 'txBody');
   if (txBody){
-    var ph = xFind(el,'ph');
-    var phType = ph ? (ph.getAttribute('type')||'body') : null;
-    var defSize = phType==='title' || phType==='ctrTitle' ? 40 : (phType==='subTitle' ? 24 : 18);
-    var defColor = (fill && fill!=='none' && isDarkColor(fill)) ? '#ffffff' : '#2c2620';
-    drawTextBody(view, txBody, box, defSize, defColor);
+    var phType = inherited ? inherited.info.type : null;
+    var defSize = (phType === 'title' || phType === 'ctrTitle') ? 40
+                : (phType === 'subTitle' ? 24 : 18);
+    var fontColor = styleRefFontColor(view, el);
+    var defColor = fontColor ||
+      ((fill && typeof fill === 'string' && fill !== 'none' && isDarkColor(fill))
+        ? '#ffffff' : '#2c2620');
+    drawTextBody(view, txBody, box, defSize, defColor,
+                 { tf:tf, inherited:inherited, phType:phType });
   }
   cx.restore();
 }
-
 async function drawPic(view, el, tf){
   var box = shapeBox(el, tf);
   if (!box) return;
-  var blip = xFind(el,'blip');
-  if (!blip) return;
-  var rid = blip.getAttributeNS('http://schemas.openxmlformats.org/officeDocument/2006/relationships','embed')
-         || blip.getAttribute('r:embed');
-  var target = view.rels[rid];
-  if (!target) return;
-  var f = view.zip.file(target);
-  if (!f) return;
-  var blob = await f.async('blob');
-  var url = URL.createObjectURL(blob);
-  try{
-    var img = await loadImage(url);
-    var cx = view.cx;
-    cx.save();
-    if (box.rot){ cx.translate(box.x+box.w/2, box.y+box.h/2); cx.rotate(box.rot*Math.PI/180);
-      cx.translate(-(box.x+box.w/2), -(box.y+box.h/2)); }
-    if (box.flipH || box.flipV){
-      cx.translate(box.x+box.w/2, box.y+box.h/2);
-      cx.scale(box.flipH?-1:1, box.flipV?-1:1);
-      cx.translate(-(box.x+box.w/2), -(box.y+box.h/2));
-    }
-    cx.drawImage(img, box.x, box.y, box.w, box.h);
-    cx.restore();
-  }finally{ URL.revokeObjectURL(url); }
+  var blipFill = xKid(el, 'blipFill');
+  if (!blipFill) return;
+  var img = await blipImage(view, blipFill);
+  if (!img) return;
+  var cx = view.cx;
+  cx.save();
+  applyBoxTransform(cx, box);
+  drawImageCropped(cx, img, blipFill, box.x, box.y, box.w, box.h);
+  var spPr = xKid(el, 'spPr');
+  var line = lineOf(spPr);
+  if (line){
+    cx.strokeStyle = line.color;
+    cx.lineWidth = Math.max(1, line.widthEmu / 12700 * view.ptPx);
+    cx.strokeRect(box.x, box.y, box.w, box.h);
+  }
+  cx.restore();
 }
-
 function drawGraphicFrame(view, el, tf){
   var box = shapeBox(el, tf);
   if (!box) return;
-  var tbl = xFind(el,'tbl');
+  var cx = view.cx;
+  cx.save();
+  applyBoxTransform(cx, box);
+  var tbl = xFind(el, 'tbl');
   if (!tbl){
-    /* SmartArt / chart: at least show its text */
+    /* SmartArt / chart: at least show its text, scaled with the frame */
     var texts = [];
-    var ts = el.getElementsByTagNameNS('*','t');
-    for (var i=0;i<ts.length;i++) if (ts[i].textContent.trim()) texts.push(ts[i].textContent.trim());
+    var ts = el.getElementsByTagNameNS('*', 't');
+    for (var i = 0; i < ts.length; i++)
+      if (ts[i].textContent.trim()) texts.push(ts[i].textContent.trim());
     if (texts.length){
-      var cx0 = view.cx;
-      cx0.fillStyle = '#2c2620'; cx0.font = '600 '+(20*view.ptPx)+'px system-ui,sans-serif';
-      texts.slice(0,12).forEach(function(t, k){
-        cx0.fillText('• '+t, box.x+10, box.y + (k+1)*30*view.ptPx, box.w-20);
+      var scaleY = tf.sy / (view.outH / view.slideCy);
+      cx.fillStyle = '#2c2620';
+      cx.font = '600 ' + (20 * view.ptPx * scaleY) + 'px Carlito, system-ui, sans-serif';
+      texts.slice(0, 12).forEach(function(t, k){
+        cx.fillText('• ' + t, box.x + 10, box.y + (k + 1) * 30 * view.ptPx * scaleY,
+                    box.w - 20);
       });
     }
-    return;
+    cx.restore(); return;
   }
-  var cx = view.cx;
-  var grid = xKid(tbl,'tblGrid');
-  var cols = grid ? xKids(grid,'gridCol').map(function(g){ return +g.getAttribute('w'); }) : [];
-  var totalCol = cols.reduce(function(a,b){return a+b;},0) || 1;
-  var rows = xKids(tbl,'tr');
-  var totalRow = rows.reduce(function(a,r){ return a + (+r.getAttribute('h')||0); },0) || 1;
-  var y = box.y;
+  var tblPr = xKid(tbl, 'tblPr');
+  var firstRow = tblPr && tblPr.getAttribute('firstRow') === '1';
+  var grid = xKid(tbl, 'tblGrid');
+  var cols = grid ? xKids(grid, 'gridCol').map(function(g){
+    return +g.getAttribute('w'); }) : [];
+  var totalCol = cols.reduce(function(a, b){ return a + b; }, 0) || 1;
+  var rows = xKids(tbl, 'tr');
+  var rowHs = rows.map(function(r){ return +r.getAttribute('h') || 0; });
+  var totalRow = rowHs.reduce(function(a, b){ return a + b; }, 0) || 1;
+  /* If the frame was resized, the whole table scales with it — text,
+     cell margins and all — instead of text staying full size. */
+  var cellTf = { ox:0, oy:0, sx: box.w / totalCol, sy: box.h / totalRow };
+  var colX = [box.x];
+  cols.forEach(function(w, ci){ colX.push(colX[ci] + box.w * w / totalCol); });
+  var rowY = [box.y];
+  rowHs.forEach(function(h, ri){ rowY.push(rowY[ri] + box.h * h / totalRow); });
+
   rows.forEach(function(tr, ri){
-    var rh = box.h * (+tr.getAttribute('h')||0) / totalRow;
-    var x = box.x;
-    xKids(tr,'tc').forEach(function(tc, ci){
-      var cw = box.w * (cols[ci]||totalCol/cols.length) / totalCol;
-      var tcPr = xKid(tc,'tcPr');
-      var fill = tcPr ? fillOf(tcPr) : null;
-      if (!fill && ri===0) fill = 'rgba(31,107,74,1)';
-      if (fill && fill!=='none'){ cx.fillStyle = fill; cx.fillRect(x,y,cw,rh); }
-      cx.strokeStyle = 'rgba(140,124,100,.8)'; cx.lineWidth = 1;
-      cx.strokeRect(x,y,cw,rh);
-      var tx = xKid(tc,'txBody');
-      if (tx) drawTextBody(view, tx, {x:x,y:y,w:cw,h:rh}, 14,
-        (fill && isDarkColor(fill)) ? '#ffffff' : '#2c2620');
-      x += cw;
+    var ci = 0;
+    var rowCells = xKids(tr, 'tc');
+    /* A merged cell is followed by hMerge placeholder cells, one per
+       spanned column, so the column index advances by one per cell
+       element — advancing by gridSpan as well pushed every following
+       cell one column too far right. (Decks that omit the placeholders
+       have fewer cells than columns; those advance by the span.) */
+    var advanceBySpan = rowCells.length < cols.length;
+    rowCells.forEach(function(tc){
+      var gridSpan = +(tc.getAttribute('gridSpan') || 1);
+      var rowSpan = +(tc.getAttribute('rowSpan') || 1);
+      var merged = tc.getAttribute('hMerge') === '1' ||
+                   tc.getAttribute('vMerge') === '1';
+      var x = colX[ci], y = rowY[ri];
+      var cw = (colX[Math.min(ci + gridSpan, cols.length)] || box.x + box.w) - x;
+      var rh = (rowY[Math.min(ri + rowSpan, rows.length)] || box.y + box.h) - y;
+      ci += advanceBySpan ? gridSpan : 1;
+      if (merged) return;
+      var tcPr = xKid(tc, 'tcPr');
+      var fill = tcPr ? fillStyleFor(view, tcPr, { x:x, y:y, w:cw, h:rh }) : null;
+      if (!fill && firstRow && ri === 0) fill = 'rgba(31,107,74,1)';
+      if (fill && fill !== 'none'){ cx.fillStyle = fill; cx.fillRect(x, y, cw, rh); }
+      /* cell borders from tcPr, else a light grid */
+      var borders = { lnL:[x, y, x, y + rh], lnR:[x + cw, y, x + cw, y + rh],
+                      lnT:[x, y, x + cw, y], lnB:[x, y + rh, x + cw, y + rh] };
+      var drewBorder = false;
+      Object.keys(borders).forEach(function(name){
+        var ln = tcPr ? xKid(tcPr, name) : null;
+        if (!ln || xKid(ln, 'noFill')) return;
+        var sf = xKid(ln, 'solidFill');
+        var col = sf ? colorFrom(sf) : null;
+        if (!col) return;
+        drewBorder = true;
+        cx.strokeStyle = col;
+        cx.lineWidth = Math.max(1, (+(ln.getAttribute('w') || 12700)) / 12700 *
+                                view.ptPx * (cellTf.sy / (view.outH / view.slideCy)));
+        cx.beginPath();
+        cx.moveTo(borders[name][0], borders[name][1]);
+        cx.lineTo(borders[name][2], borders[name][3]);
+        cx.stroke();
+      });
+      if (!drewBorder){
+        cx.strokeStyle = 'rgba(140,124,100,.8)'; cx.lineWidth = 1;
+        cx.strokeRect(x, y, cw, rh);
+      }
+      var tx = xKid(tc, 'txBody');
+      if (tx){
+        var anchor = tcPr ? tcPr.getAttribute('anchor') : null;
+        var insets = null;
+        if (tcPr && (tcPr.getAttribute('marL') || tcPr.getAttribute('marR') ||
+                     tcPr.getAttribute('marT') || tcPr.getAttribute('marB'))){
+          insets = { l: +(tcPr.getAttribute('marL') || 91440),
+                     r: +(tcPr.getAttribute('marR') || 91440),
+                     t: +(tcPr.getAttribute('marT') || 45720),
+                     b: +(tcPr.getAttribute('marB') || 45720) };
+        }
+        drawTextBody(view, tx, { x:x, y:y, w:cw, h:rh }, 14,
+          (fill && typeof fill === 'string' && isDarkColor(fill)) ? '#ffffff' : '#2c2620',
+          { tf:cellTf, anchor:anchor, insets:insets });
+      }
     });
-    y += rh;
   });
+  cx.restore();
 }
 
 /* ----- text layout ----- */
-function runStyle(rPr, defSize, defColor){
-  var st = { size: defSize, bold:false, italic:false, underline:false,
-             color: defColor, font:'system-ui, "Segoe UI", Arial, sans-serif' };
+function fontFamilyFor(typeface){
+  var tf2 = String(typeface || '').trim();
+  if (tf2 === '+mj-lt' || tf2 === '+mj-ea' || tf2 === '+mj-cs') tf2 = themeFonts.major;
+  if (tf2 === '+mn-lt' || tf2 === '+mn-ea' || tf2 === '+mn-cs') tf2 = themeFonts.minor;
+  var low = tf2.toLowerCase();
+  if (/calibri/.test(low))
+    return { css:'"Calibri", "Carlito", system-ui, "Segoe UI", Arial, sans-serif', lineH:1.12 };
+  if (/cambria/.test(low))
+    return { css:'"Cambria", "Caladea", Georgia, serif', lineH:1.12 };
+  if (/^(arial|helvetica|liberation sans)/.test(low))
+    return { css:'"Arial", "Arimo", "Helvetica Neue", Helvetica, sans-serif', lineH:1.15 };
+  if (/times|liberation serif/.test(low))
+    return { css:'"Times New Roman", "Tinos", Times, serif', lineH:1.15 };
+  if (/georgia|garamond|serif/.test(low))
+    return { css:'Georgia, "Times New Roman", "Tinos", serif', lineH:1.18 };
+  if (/courier|consolas|mono/.test(low))
+    return { css:'"Courier New", Consolas, monospace', lineH:1.18 };
+  if (!tf2)
+    return { css:'"Calibri", "Carlito", system-ui, "Segoe UI", Arial, sans-serif', lineH:1.12 };
+  return { css:'"' + tf2.replace(/"/g, '') + '", "Calibri", "Carlito", system-ui, Arial, sans-serif',
+           lineH:1.2 };
+}
+function applyRPr(st, rPr){
   if (!rPr) return st;
-  if (rPr.getAttribute('sz')) st.size = +rPr.getAttribute('sz')/100;
-  st.bold = rPr.getAttribute('b')==='1';
-  st.italic = rPr.getAttribute('i')==='1';
-  var u = rPr.getAttribute('u'); st.underline = !!u && u!=='none';
-  var sf = xKid(rPr,'solidFill'); if (sf){ var c = colorFrom(sf); if (c) st.color = c; }
-  var latin = xKid(rPr,'latin');
+  if (rPr.getAttribute('sz')) st.size = +rPr.getAttribute('sz') / 100;
+  if (rPr.getAttribute('b') !== null) st.bold = rPr.getAttribute('b') === '1';
+  if (rPr.getAttribute('i') !== null) st.italic = rPr.getAttribute('i') === '1';
+  var u = rPr.getAttribute('u');
+  if (u !== null) st.underline = !!u && u !== 'none';
+  if (rPr.getAttribute('spc')) st.spc = +rPr.getAttribute('spc') / 100;
+  if (rPr.getAttribute('baseline'))
+    st.baseline = +rPr.getAttribute('baseline') / 100000;
+  var sf = xKid(rPr, 'solidFill');
+  if (sf){ var c = colorFrom(sf); if (c) st.color = c; }
+  var latin = xKid(rPr, 'latin');
   if (latin && latin.getAttribute('typeface')){
-    var tf2 = latin.getAttribute('typeface');
-    if (/times|georgia|garamond|serif/i.test(tf2)) st.font = 'Georgia, "Times New Roman", serif';
-    else if (/courier|consolas|mono/i.test(tf2)) st.font = 'Consolas, "Courier New", monospace';
-    else st.font = '"' + tf2.replace(/"/g,'') + '", system-ui, "Segoe UI", Arial, sans-serif';
+    var fam = fontFamilyFor(latin.getAttribute('typeface'));
+    st.font = fam.css; st.lineH = fam.lineH;
   }
   return st;
 }
-function fontStr(st, ptPx){
-  return (st.italic?'italic ':'') + (st.bold?'700 ':'400 ') + Math.max(6, st.size*ptPx) + 'px ' + st.font;
+function baseStyle(defSize, defColor){
+  var fam = fontFamilyFor(themeFonts.minor);
+  return { size:defSize, bold:false, italic:false, underline:false,
+           color:defColor, font:fam.css, lineH:fam.lineH, spc:0, baseline:0 };
 }
+function fontStr(st, ptPx){
+  return (st.italic ? 'italic ' : '') + (st.bold ? '700 ' : '400 ') +
+         Math.max(4, st.size * ptPx) + 'px ' + st.font;
+}
+function drawTextBody(view, txBody, box, defSize, defColor, opts){
+  opts = opts || {};
+  var cx = view.cx;
+  var tf = opts.tf || { ox:0, oy:0, sx:view.outW / view.slideCx,
+                        sy:view.outH / view.slideCy };
+  var scaleX = tf.sx / (view.outW / view.slideCx);
+  var scaleY = tf.sy / (view.outH / view.slideCy);
+  var ptPx = view.ptPx * scaleY;              /* font pixels per point */
+  var ratio = scaleY ? scaleX / scaleY : 1;    /* non-uniform group scale */
 
-function drawTextBody(view, txBody, box, defSize, defColor){
-  var cx = view.cx, ptPx = view.ptPx;
-  var bodyPr = xKid(txBody,'bodyPr');
-  var lIns = bodyPr && bodyPr.getAttribute('lIns') ? +bodyPr.getAttribute('lIns') : 91440;
-  var rIns = bodyPr && bodyPr.getAttribute('rIns') ? +bodyPr.getAttribute('rIns') : 91440;
-  var tIns = bodyPr && bodyPr.getAttribute('tIns') ? +bodyPr.getAttribute('tIns') : 45720;
-  var bIns = bodyPr && bodyPr.getAttribute('bIns') ? +bodyPr.getAttribute('bIns') : 45720;
-  var emuPxX = view.outW / view.slideCx, emuPxY = view.outH / view.slideCy;
-  var innerX = box.x + lIns*emuPxX, innerW = Math.max(10, box.w - (lIns+rIns)*emuPxX);
-  var innerY = box.y + tIns*emuPxY, innerH = Math.max(10, box.h - (tIns+bIns)*emuPxY);
-  var anchor = bodyPr ? bodyPr.getAttribute('anchor') : null;
-  var fontScale = 1;
-  var norm = bodyPr ? xFind(bodyPr,'normAutofit') : null;
-  if (norm && norm.getAttribute('fontScale')) fontScale = +norm.getAttribute('fontScale')/100000;
+  var bodyPr = xKid(txBody, 'bodyPr');
+  var inheritedBodyPrs = (opts.inherited && opts.inherited.bodyPrs) || [];
+  function bodyAttr(name){
+    if (bodyPr && bodyPr.getAttribute(name) !== null)
+      return bodyPr.getAttribute(name);
+    for (var i = 0; i < inheritedBodyPrs.length; i++)
+      if (inheritedBodyPrs[i] && inheritedBodyPrs[i].getAttribute(name) !== null)
+        return inheritedBodyPrs[i].getAttribute(name);
+    return null;
+  }
+  var lIns = opts.insets ? opts.insets.l
+           : (bodyAttr('lIns') !== null ? +bodyAttr('lIns') : 91440);
+  var rIns = opts.insets ? opts.insets.r
+           : (bodyAttr('rIns') !== null ? +bodyAttr('rIns') : 91440);
+  var tIns = opts.insets ? opts.insets.t
+           : (bodyAttr('tIns') !== null ? +bodyAttr('tIns') : 45720);
+  var bIns = opts.insets ? opts.insets.b
+           : (bodyAttr('bIns') !== null ? +bodyAttr('bIns') : 45720);
+  var wrapNone = bodyAttr('wrap') === 'none';
+  var anchor = opts.anchor || bodyAttr('anchor');
+  var anchorCtr = bodyAttr('anchorCtr') === '1';
+  var vert = bodyAttr('vert');
 
-  /* lstStyle defaults per level */
-  var lst = xKid(txBody,'lstStyle');
-  function levelDef(lvl){
-    if (!lst) return null;
-    var el = xKid(lst, 'lvl'+(lvl+1)+'pPr');
-    return el ? xKid(el,'defRPr') : null;
+  /* "Shrink text on overflow": PowerPoint stores fontScale/lnSpcReduction
+     only after it has fitted the text itself; a deck made by another
+     program often has normAutofit with no stored scale, so fit here. */
+  var norm = bodyPr ? xKid(bodyPr, 'normAutofit') : null;
+  if (!norm){
+    for (var nb = 0; nb < inheritedBodyPrs.length && !norm; nb++)
+      if (inheritedBodyPrs[nb]) norm = xKid(inheritedBodyPrs[nb], 'normAutofit');
+  }
+  var fontScale0 = 1, lnSpcReduction = 0;
+  if (norm){
+    if (norm.getAttribute('fontScale'))
+      fontScale0 = +norm.getAttribute('fontScale') / 100000;
+    if (norm.getAttribute('lnSpcReduction'))
+      lnSpcReduction = +norm.getAttribute('lnSpcReduction') / 100000;
   }
 
-  var paras = xKids(txBody,'p');
-  var blocks = [], totalH = 0;
-  paras.forEach(function(p, pIdx){
-    var pPr = xKid(p,'pPr');
-    var lvl = pPr && pPr.getAttribute('lvl') ? +pPr.getAttribute('lvl') : 0;
-    var align = pPr ? (pPr.getAttribute('algn')||'l') : 'l';
-    var marL = pPr && pPr.getAttribute('marL') ? +pPr.getAttribute('marL')*emuPxX : lvl*28*ptPx;
-    var indent = pPr && pPr.getAttribute('indent') ? +pPr.getAttribute('indent')*emuPxX : 0;
-    var spcBef = 0, spcAft = 0, lineFactor = 1.18;
-    if (pPr){
-      var sb = xFind(xKid(pPr,'spcBef')||pPr,'spcPts');
-      if (xKid(pPr,'spcBef') && sb) spcBef = +sb.getAttribute('val')/100*ptPx;
-      var sa = xKid(pPr,'spcAft') ? xFind(xKid(pPr,'spcAft'),'spcPts') : null;
-      if (sa) spcAft = +sa.getAttribute('val')/100*ptPx;
-      var lnSpc = xKid(pPr,'lnSpc');
-      if (lnSpc){
-        var pct = xKid(lnSpc,'spcPct');
-        if (pct) lineFactor = Math.max(0.8, +pct.getAttribute('val')/100000) * 1.12;
-      }
-    }
-    /* bullet */
-    var bullet = null;
-    if (pPr){
-      var buChar = xKid(pPr,'buChar'), buAuto = xKid(pPr,'buAutoNum'), buNone = xKid(pPr,'buNone');
-      if (buChar) bullet = buChar.getAttribute('char') || '•';
-      else if (buAuto) bullet = (pIdx+1)+'.';
-      else if (!buNone && lvl>0) bullet = '•';
-    }
-    var pDef = pPr ? xKid(pPr,'defRPr') : null;
-    var lvlDef = levelDef(lvl);
-    var baseSize = defSize;
-    if (lvlDef && lvlDef.getAttribute('sz')) baseSize = +lvlDef.getAttribute('sz')/100;
-    if (pDef && pDef.getAttribute('sz')) baseSize = +pDef.getAttribute('sz')/100;
+  /* vertical text: lay out in a box with swapped sides, rotate to draw */
+  var layoutBox = box;
+  if (vert === 'vert' || vert === 'vert270' || vert === 'eaVert'){
+    layoutBox = { x: box.x + box.w/2 - box.h/2, y: box.y + box.h/2 - box.w/2,
+                  w: box.h, h: box.w };
+  }
+  var innerX = layoutBox.x + lIns * tf.sx;
+  var innerW = Math.max(10, layoutBox.w - (lIns + rIns) * tf.sx);
+  var innerY = layoutBox.y + tIns * tf.sy;
+  var innerH = Math.max(10, layoutBox.h - (tIns + bIns) * tf.sy);
 
-    /* collect tokens */
-    var tokens = [];
-    function pushText(text, st){
-      var parts = text.match(/\S+|\s+/g) || [];
-      parts.forEach(function(part){
-        cx.font = fontStr(st, ptPx);
-        tokens.push({ text: part, st: st, w: cx.measureText(part).width,
-                      space: /^\s+$/.test(part) });
-      });
+  var lstContainers = [xKid(txBody, 'lstStyle')].concat(
+    (opts.inherited && opts.inherited.lstStyles) || []);
+  function levelPr(lvl){
+    for (var i = 0; i < lstContainers.length; i++){
+      if (!lstContainers[i]) continue;
+      var el = xKid(lstContainers[i], 'lvl' + (lvl + 1) + 'pPr');
+      if (el) return el;
     }
-    for (var i=0;i<p.childNodes.length;i++){
-      var n = p.childNodes[i];
-      if (n.nodeType!==1) continue;
-      if (n.localName==='r' || n.localName==='fld'){
-        var st = runStyle(xKid(n,'rPr'), baseSize, defColor);
-        st.size *= fontScale;
-        var t = xKid(n,'t');
-        if (t) pushText(t.textContent, st);
-      } else if (n.localName==='br'){
-        tokens.push({ br:true, st: runStyle(null, baseSize*fontScale, defColor), w:0 });
+    return null;
+  }
+  function levelDefRPrs(lvl){
+    var out = [];
+    for (var i = lstContainers.length - 1; i >= 0; i--){
+      if (!lstContainers[i]) continue;
+      var el = xKid(lstContainers[i], 'lvl' + (lvl + 1) + 'pPr');
+      var def = el ? xKid(el, 'defRPr') : null;
+      if (def) out.push(def);
+    }
+    return out;
+  }
+
+  var paras = xKids(txBody, 'p');
+  var autoNumCounters = {};
+
+  function layout(scale){
+    autoNumCounters = {};
+    var blocks = [], totalH = 0, maxLineW = 0;
+    paras.forEach(function(p, pIdx){
+      var pPr = xKid(p, 'pPr');
+      var lvl = pPr && pPr.getAttribute('lvl') ? +pPr.getAttribute('lvl') : 0;
+      var lvlPr = levelPr(lvl);
+      function paraAttr(name){
+        if (pPr && pPr.getAttribute(name) !== null) return pPr.getAttribute(name);
+        if (lvlPr && lvlPr.getAttribute(name) !== null) return lvlPr.getAttribute(name);
+        return null;
       }
-    }
-    if (!tokens.length){
-      var eSt = runStyle(xKid(p,'endParaRPr'), baseSize, defColor);
-      blocks.push({ lines:[{tokens:[], maxSize:eSt.size*fontScale}], align:align, marL:marL,
-                    bullet:null, spcBef:spcBef, spcAft:spcAft, lineFactor:lineFactor,
-                    h: eSt.size*fontScale*ptPx*lineFactor + spcBef + spcAft });
-      totalH += blocks[blocks.length-1].h;
-      return;
-    }
-    var bulletW = bullet ? 20*ptPx : 0;
-    var availW = Math.max(20, innerW - marL - bulletW);
-    /* wrap */
-    var lines = [], line = [], lineW = 0;
-    function flush(){
-      while (line.length && line[line.length-1].space) line.pop();
-      var ms = line.reduce(function(a,t){ return Math.max(a, t.st.size); }, baseSize*fontScale);
-      lines.push({ tokens: line, maxSize: ms });
-      line = []; lineW = 0;
-    }
-    tokens.forEach(function(tok){
-      if (tok.br){ flush(); return; }
-      if (tok.space && !line.length) return;
-      if (lineW + tok.w > availW && line.length && !tok.space){
-        flush();
-        if (tok.space) return;
+      function paraKid(name){
+        return (pPr && xKid(pPr, name)) || (lvlPr && xKid(lvlPr, name)) || null;
       }
-      /* very long word: split by chars */
-      if (tok.w > availW && !tok.space){
-        var rest = tok.text;
-        while (rest.length){
-          cx.font = fontStr(tok.st, ptPx);
-          var take = rest.length;
-          while (take>1 && cx.measureText(rest.substr(0,take)).width > availW-lineW) take--;
-          var piece = rest.substr(0,take); rest = rest.substr(take);
-          var pw = cx.measureText(piece).width;
-          line.push({ text:piece, st:tok.st, w:pw, space:false }); lineW += pw;
-          if (rest.length) flush();
+      var align = paraAttr('algn') || 'l';
+
+      /* bullet */
+      var bullet = null, bulletStyle = null;
+      var buNone = paraKid('buNone'), buChar = paraKid('buChar'),
+          buAuto = paraKid('buAutoNum');
+      if (buChar) bullet = buChar.getAttribute('char') || '•';
+      else if (buAuto){
+        Object.keys(autoNumCounters).forEach(function(k){
+          if (+k > lvl) delete autoNumCounters[k];
+        });
+        autoNumCounters[lvl] = (autoNumCounters[lvl] || 0) + 1;
+        var n = autoNumCounters[lvl];
+        var type = buAuto.getAttribute('type') || 'arabicPeriod';
+        if (/alpha/.test(type))
+          bullet = String.fromCharCode((/Uc/.test(type) ? 64 : 96) + ((n - 1) % 26) + 1) +
+                   (/Paren/.test(type) ? ')' : '.');
+        else if (/roman/.test(type)){
+          var romans = ['i','ii','iii','iv','v','vi','vii','viii','ix','x',
+                        'xi','xii','xiii','xiv','xv'];
+          var r = romans[n - 1] || String(n);
+          bullet = (/Uc/.test(type) ? r.toUpperCase() : r) +
+                   (/Paren/.test(type) ? ')' : '.');
+        } else bullet = n + (/Paren/.test(type) ? ')' : '.');
+      }
+      else if (buNone) bullet = null;
+
+      /* marL is where the text starts; indent (usually negative) is
+         where the bullet hangs relative to it. Adding a bullet width
+         on top of marL, as before, pushed every bullet line right and
+         made it wrap sooner than in PowerPoint. */
+      var marLAttr = paraAttr('marL'), indentAttr = paraAttr('indent');
+      var marL = marLAttr !== null ? +marLAttr * tf.sx
+               : (bullet ? 228600 * tf.sx : lvl * 228600 * tf.sx);
+      var indent = indentAttr !== null ? +indentAttr * tf.sx
+               : (bullet ? -228600 * tf.sx : 0);
+
+      /* line spacing and paragraph spacing */
+      var lnSpcPct = null, lnSpcPts = null;
+      var lnSpc = paraKid('lnSpc');
+      if (lnSpc){
+        var pctEl = xKid(lnSpc, 'spcPct'), ptsEl = xKid(lnSpc, 'spcPts');
+        if (pctEl) lnSpcPct = +pctEl.getAttribute('val') / 100000;
+        if (ptsEl) lnSpcPts = +ptsEl.getAttribute('val') / 100;
+      }
+      function spacing(name, fontPt){
+        var el = paraKid(name);
+        if (!el) return 0;
+        var pts = xKid(el, 'spcPts'), pct = xKid(el, 'spcPct');
+        if (pts) return +pts.getAttribute('val') / 100 * ptPx * scale;
+        if (pct) return +pct.getAttribute('val') / 100000 * fontPt * ptPx;
+        return 0;
+      }
+
+      /* default run style: level defaults, then paragraph default */
+      function mergedStyle(rPr){
+        var st = baseStyle(defSize, defColor);
+        levelDefRPrs(lvl).forEach(function(def){ applyRPr(st, def); });
+        var pDef = pPr ? xKid(pPr, 'defRPr') : null;
+        if (pDef) applyRPr(st, pDef);
+        if (rPr) applyRPr(st, rPr);
+        st.size *= fontScale0 * scale;
+        return st;
+      }
+      var firstStyle = mergedStyle(null);
+      var spcBef = 0, spcAft = 0;
+
+      /* collect tokens */
+      var tokens = [];
+      function pushText(text, st){
+        var parts = text.match(/\t|\S+|\s+/g) || [];
+        parts.forEach(function(part){
+          if (part === '\t'){ tokens.push({ tab:true, st:st, w:0 }); return; }
+          cx.font = fontStr(st, ptPx);
+          try{ cx.letterSpacing = (st.spc * ptPx) + 'px'; }catch(e){}
+          var w = cx.measureText(part).width;
+          try{ cx.letterSpacing = '0px'; }catch(e){}
+          tokens.push({ text:part, st:st, w:w * ratio,
+                        space:/^\s+$/.test(part) });
+        });
+      }
+      for (var i = 0; i < p.childNodes.length; i++){
+        var node = p.childNodes[i];
+        if (node.nodeType !== 1) continue;
+        if (node.localName === 'r' || node.localName === 'fld'){
+          var st = mergedStyle(xKid(node, 'rPr'));
+          var t = xKid(node, 't');
+          if (t) pushText(t.textContent, st);
+        } else if (node.localName === 'br'){
+          tokens.push({ br:true, st:mergedStyle(null), w:0 });
         }
+      }
+      /* Paragraph spacing and the bullet take the size of the actual
+         first run. Using the 18pt default here made every line of
+         smaller text too tall, so text drifted down and spilled out
+         of its box — the mismatch seen on real slides. */
+      var firstRun = null;
+      for (var fr = 0; fr < tokens.length; fr++)
+        if (!tokens[fr].br){ firstRun = tokens[fr].st; break; }
+      var paraFontPt = firstRun ? firstRun.size : firstStyle.size;
+      spcBef = spacing('spcBef', paraFontPt);
+      spcAft = spacing('spcAft', paraFontPt);
+      if (bullet){
+        bulletStyle = firstRun ? Object.assign({}, firstRun) : mergedStyle(null);
+        var buSzPct = paraKid('buSzPct'), buSzPts = paraKid('buSzPts');
+        if (buSzPct) bulletStyle.size *= +buSzPct.getAttribute('val') / 100000;
+        if (buSzPts) bulletStyle.size = +buSzPts.getAttribute('val') / 100 *
+                                        fontScale0 * scale;
+        var buClr = paraKid('buClr');
+        if (buClr){ var bc = colorFrom(buClr); if (bc) bulletStyle.color = bc; }
+        var buFont = paraKid('buFont');
+        if (buFont && buFont.getAttribute('typeface')){
+          var bf = fontFamilyFor(buFont.getAttribute('typeface'));
+          bulletStyle.font = bf.css;
+        }
+      }
+      function lineHeightFor(maxSize, lineH){
+        if (lnSpcPts !== null)
+          return lnSpcPts * ptPx * scale * (1 - lnSpcReduction);
+        var pct = lnSpcPct !== null ? lnSpcPct : 1;
+        return maxSize * ptPx * lineH * pct * (1 - lnSpcReduction);
+      }
+      if (!tokens.length){
+        var eSt = mergedStyle(xKid(p, 'endParaRPr'));
+        var eh = lineHeightFor(eSt.size, eSt.lineH);
+        blocks.push({ lines:[{ tokens:[], maxSize:eSt.size, h:eh, w:0 }],
+                      align:align, marL:marL, indent:indent, bullet:null,
+                      spcBef:spcBef, spcAft:spcAft, h:eh + spcBef + spcAft });
+        totalH += eh + spcBef + spcAft;
         return;
       }
-      line.push(tok); lineW += tok.w;
-    });
-    if (line.length || !lines.length) flush();
+      var availW = wrapNone ? Infinity : Math.max(20, innerW - marL);
+      var lines = [], line = [], lineW = 0;
+      function flush(){
+        while (line.length && line[line.length - 1].space) line.pop();
+        var ms = 0, lh = firstStyle.lineH, w = 0;
+        line.forEach(function(tok){
+          if (tok.st.size > ms){ ms = tok.st.size; lh = tok.st.lineH; }
+          w += tok.w;
+        });
+        if (!ms) ms = paraFontPt;
+        lines.push({ tokens:line, maxSize:ms, h:lineHeightFor(ms, lh), w:w });
+        if (w > maxLineW) maxLineW = w + marL;
+        line = []; lineW = 0;
+      }
+      tokens.forEach(function(tok){
+        if (tok.br){ flush(); return; }
+        if (tok.tab){
+          var tabW = 457200 * tf.sx;
+          tok = { text:'', st:tok.st, space:true,
+                  w: tabW - (lineW % tabW) };
+          line.push(tok); lineW += tok.w;
+          return;
+        }
+        if (tok.space && !line.length) return;
+        if (lineW + tok.w > availW && line.length && !tok.space) flush();
+        if (tok.w > availW && !tok.space && isFinite(availW)){
+          /* very long word: split by characters */
+          var rest = tok.text;
+          while (rest.length){
+            cx.font = fontStr(tok.st, ptPx);
+            var room = Math.max(10, (availW - lineW) / ratio);
+            var take = rest.length;
+            while (take > 1 && cx.measureText(rest.substr(0, take)).width > room)
+              take--;
+            var piece = rest.substr(0, take); rest = rest.substr(take);
+            var pw = cx.measureText(piece).width * ratio;
+            line.push({ text:piece, st:tok.st, w:pw, space:false });
+            lineW += pw;
+            if (rest.length) flush();
+          }
+          return;
+        }
+        line.push(tok); lineW += tok.w;
+      });
+      if (line.length || !lines.length) flush();
 
-    var h = spcBef + spcAft;
-    lines.forEach(function(L){ h += L.maxSize*ptPx*lineFactor; });
-    blocks.push({ lines:lines, align:align, marL:marL, bullet:bullet, bulletW:bulletW,
-                  spcBef:spcBef, spcAft:spcAft, lineFactor:lineFactor, h:h,
-                  firstStyle: tokens[0] ? tokens[0].st : null });
-    totalH += h;
-  });
+      var h = spcBef + spcAft;
+      lines.forEach(function(L){ h += L.h; });
+      blocks.push({ lines:lines, align:align, marL:marL, indent:indent,
+                    bullet:bullet, bulletStyle:bulletStyle,
+                    spcBef:spcBef, spcAft:spcAft, h:h });
+      totalH += h;
+    });
+    return { blocks:blocks, totalH:totalH, maxLineW:maxLineW };
+  }
+
+  var scale = 1;
+  var laid = layout(scale);
+  if (norm){
+    var guard = 0;
+    while (guard++ < 60 && scale > 0.3 &&
+           (laid.totalH > innerH + 0.5 ||
+            (wrapNone && laid.maxLineW > innerW + 0.5))){
+      scale *= 0.96;
+      laid = layout(scale);
+    }
+  }
 
   var startY = innerY;
-  if (anchor==='ctr') startY = innerY + Math.max(0,(innerH-totalH)/2);
-  else if (anchor==='b') startY = innerY + Math.max(0, innerH-totalH);
+  if (anchor === 'ctr') startY = innerY + Math.max(0, (innerH - laid.totalH) / 2);
+  else if (anchor === 'b') startY = innerY + Math.max(0, innerH - laid.totalH);
 
-  var y = startY;
   cx.save();
-  cx.beginPath(); cx.rect(box.x-2, box.y-2, box.w+4, box.h+4); cx.clip();
-  blocks.forEach(function(b){
+  if (layoutBox !== box){
+    cx.translate(box.x + box.w / 2, box.y + box.h / 2);
+    cx.rotate((vert === 'vert270' ? -1 : 1) * Math.PI / 2);
+    cx.translate(-(box.x + box.w / 2), -(box.y + box.h / 2));
+  }
+  /* No hard clip at the box edge: PowerPoint lets overflowing text show,
+     and clipping here was cutting lines off mid-way. */
+  var y = startY;
+  laid.blocks.forEach(function(b){
     y += b.spcBef;
     b.lines.forEach(function(L, li){
-      var lineH = L.maxSize*ptPx*b.lineFactor;
-      var lineW = L.tokens.reduce(function(a,t){ return a+t.w; },0);
-      var availW = Math.max(20, innerW - b.marL - (b.bulletW||0));
-      var x = innerX + b.marL + (b.bulletW||0);
-      if (b.align==='ctr') x += Math.max(0,(availW-lineW)/2);
-      else if (b.align==='r') x += Math.max(0, availW-lineW);
-      if (li===0 && b.bullet && b.firstStyle){
-        cx.font = fontStr(b.firstStyle, ptPx);
-        cx.fillStyle = b.firstStyle.color;
-        cx.fillText(b.bullet, innerX + b.marL, y + L.maxSize*ptPx*0.92);
+      var availW = Math.max(20, innerW - b.marL);
+      var x = innerX + b.marL;
+      if (wrapNone && anchorCtr) x = innerX + Math.max(0, (innerW - L.w) / 2);
+      else if (b.align === 'ctr') x += Math.max(0, (availW - L.w) / 2);
+      else if (b.align === 'r') x += Math.max(0, availW - L.w);
+      var justifyExtra = 0;
+      if ((b.align === 'just' || b.align === 'dist') &&
+          li < b.lines.length - 1 && L.w < availW){
+        var spaces = L.tokens.filter(function(t){ return t.space; }).length;
+        if (spaces) justifyExtra = (availW - L.w) / spaces;
+      }
+      var baseline = y + L.maxSize * ptPx * 0.92;
+      if (li === 0 && b.bullet && b.bulletStyle){
+        cx.save();
+        cx.translate(innerX + b.marL + b.indent, baseline);
+        if (ratio !== 1) cx.scale(ratio, 1);
+        cx.font = fontStr(b.bulletStyle, ptPx);
+        cx.fillStyle = b.bulletStyle.color;
+        cx.fillText(b.bullet, 0, 0);
+        cx.restore();
       }
       var cxp = x;
       L.tokens.forEach(function(tok){
-        if (!tok.space){
+        if (!tok.space && tok.text){
+          cx.save();
+          cx.translate(cxp, baseline - (tok.st.baseline || 0) * tok.st.size * ptPx);
+          if (ratio !== 1) cx.scale(ratio, 1);
           cx.font = fontStr(tok.st, ptPx);
+          try{ cx.letterSpacing = (tok.st.spc * ptPx) + 'px'; }catch(e){}
           cx.fillStyle = tok.st.color;
-          var baseline = y + L.maxSize*ptPx*0.92;
-          cx.fillText(tok.text, cxp, baseline);
-          if (tok.st.underline){
-            cx.fillRect(cxp, baseline + 2*ptPx, tok.w, Math.max(1, tok.st.size*ptPx*0.06));
-          }
+          cx.fillText(tok.text, 0, 0);
+          try{ cx.letterSpacing = '0px'; }catch(e){}
+          if (tok.st.underline)
+            cx.fillRect(0, 2 * ptPx, tok.w / ratio,
+                        Math.max(1, tok.st.size * ptPx * 0.06));
+          cx.restore();
         }
-        cxp += tok.w;
+        cxp += tok.w + (tok.space ? justifyExtra : 0);
       });
-      y += lineH;
+      y += L.h;
     });
     y += b.spcAft;
   });
   cx.restore();
 }
+
 
 /* ============ init ============ */
 loadInitialSlides();
